@@ -4,6 +4,74 @@ import ApplicationServices
 
 @MainActor
 final class LiveTextInsertionTests: XCTestCase {
+    func testAntigravityAndHermesEmptyParagraphStreamsRevisesAndFinishes() async {
+        for bundle in ["com.google.antigravity", "com.google.antigravity-ide", "com.nousresearch.hermes"] {
+            for location in [0, 1] {
+                let target = LiveTargetStub("\n", .init(location: location, length: 0))
+                target.bundleIdentifier = bundle
+                target.nextEditResult = .init(text: "Hello", selection: .init(location: 5, length: 0))
+                let live = LiveTextInsertion(log: { _ in }, capture: { target }, wait: {})
+                live.begin()
+                for text in ["Hello", "Hello world", "Hello there 🐴"] {
+                    let result = await live.update(text)
+                    XCTAssertEqual(result, .inserted, "\(bundle), cursor \(location)")
+                    XCTAssertEqual(target.value.text, text)
+                }
+                let result = await live.finish("Hello there 🐴.")
+                XCTAssertEqual(result, .inserted)
+                XCTAssertEqual(target.value.text, "Hello there 🐴.")
+                XCTAssertEqual(target.edits.count, 4, "Each partial must be dispatched only once")
+                XCTAssertEqual(target.edits.first?.0, .init(location: location, length: 0),
+                               "Never select or delete the initial paragraph")
+            }
+        }
+    }
+
+    func testEmptyParagraphCompatibilityDoesNotAcceptUncertainEdits() async {
+        for bundle in ["com.google.antigravity", "com.google.antigravity-ide", "com.nousresearch.hermes"] {
+            for (initial, selection, observed) in [
+                ("\n", NSRange(location: 0, length: 0), LiveTextSnapshot(text: "Hell", selection: .init(location: 4, length: 0))),
+                ("\n", NSRange(location: 0, length: 0), LiveTextSnapshot(text: "Hello", selection: .init(location: 0, length: 0))),
+                ("\n", NSRange(location: 0, length: 1), LiveTextSnapshot(text: "Hell", selection: .init(location: 4, length: 0))),
+                ("\n\n", NSRange(location: 0, length: 0), LiveTextSnapshot(text: "Hello", selection: .init(location: 5, length: 0)))
+            ] {
+                let target = LiveTargetStub(initial, selection)
+                target.bundleIdentifier = bundle
+                target.nextEditResult = observed
+                let live = LiveTextInsertion(log: { _ in }, capture: { target }, wait: {})
+                live.begin()
+                let result = await live.update("Hello")
+                XCTAssertEqual(result, .paused)
+                _ = await live.finish("Hello world")
+                XCTAssertEqual(target.edits.count, 1, "Uncertain input must never be replayed")
+            }
+            let draft = LiveTargetStub("Keep this draft\n", .init(location: 15, length: 0))
+            draft.bundleIdentifier = bundle
+            let live = LiveTextInsertion(log: { _ in }, capture: { draft }, wait: {})
+            live.begin()
+            let result = await live.update("Hello")
+            XCTAssertEqual(result, .inserted)
+            XCTAssertEqual(draft.value.text, "Keep this draftHello\n")
+            draft.nextEditResult = .init(text: "Keep this draftHello worl\n", selection: .init(location: 24, length: 0))
+            let mismatch = await live.update("Hello world")
+            XCTAssertEqual(mismatch, .paused)
+            _ = await live.finish("Hello world again")
+            XCTAssertEqual(draft.edits.count, 2)
+        }
+    }
+
+    func testAntigravityReconcilesOnlyAnExactEmptyParagraph() {
+        for bundle in ["com.google.antigravity", "com.google.antigravity-ide"] {
+            XCTAssertTrue(LiveTextApplicationCompatibility.canReconcileInitialPlaceholder("\n", bundleIdentifier: bundle))
+            for text in ["", " ", "\n\n", "\r\n", "\u{200B}", "Saved draft", "Saved draft\n"] {
+                XCTAssertFalse(LiveTextApplicationCompatibility.canReconcileInitialPlaceholder(text, bundleIdentifier: bundle))
+            }
+        }
+        for bundle in [nil, "other.editor", "com.google.antigravity.unknown"] {
+            XCTAssertFalse(LiveTextApplicationCompatibility.canReconcileInitialPlaceholder("\n", bundleIdentifier: bundle))
+        }
+    }
+
     func testOpenCodeEmptyComposerStreamsRevisesAndFinishes() async {
         // OpenCode 2.0.24 exposes U+200B for its empty composer, then
         // removes that decoration when the first keyboard input arrives.
@@ -21,6 +89,87 @@ final class LiveTextInsertionTests: XCTestCase {
         XCTAssertEqual(result, .inserted)
         XCTAssertEqual(target.value.text, "Hello there 🐴.")
         XCTAssertEqual(target.edits.count, 4, "Never replay the first insertion")
+    }
+
+    func testHermesPlaceholderWithTrailingCursorStreamsRevisesAndFinishes() async {
+        // Hermes reports its rotating composer prompt as the field's text, with
+        // the cursor after it, then drops it on the first keystroke. Before the
+        // fix this paused after the first partial and the rest never arrived.
+        // Some prompts arrive with the composer's trailing line break, and the
+        // cursor before it (seen live as 13 characters with the cursor at 12).
+        for (placeholder, location) in [("Describe what you need", 22), ("What should we tackle?", 22),
+                                        ("Keep it going", 13), ("What's next?\n", 12),
+                                        ("Describe what you need\n", 22)] {
+            let cursor = NSRange(location: location, length: 0)
+            let target = LiveTargetStub(placeholder, cursor)
+            target.bundleIdentifier = "com.nousresearch.hermes"
+            target.nextEditResult = .init(text: "Hello this is", selection: .init(location: 13, length: 0))
+            let live = LiveTextInsertion(log: { _ in }, capture: { target }, wait: {})
+            live.begin()
+            for text in ["Hello this is", "Hello this is a test", "Hello, this is a test of dictation"] {
+                let result = await live.update(text)
+                XCTAssertEqual(result, .inserted, placeholder)
+                XCTAssertEqual(target.value.text, text)
+                XCTAssertEqual(target.value.selection, .init(location: text.utf16.count, length: 0))
+            }
+            let result = await live.finish("Hello, this is a test of dictation 🐴.")
+            XCTAssertEqual(result, .inserted)
+            XCTAssertEqual(target.value.text, "Hello, this is a test of dictation 🐴.")
+            XCTAssertEqual(target.edits[0].0, cursor, "The first edit types at the reported cursor")
+            XCTAssertEqual(target.edits[1].0, .init(location: 13, length: 0),
+                           "Later edits address the field without the vanished prompt")
+        }
+    }
+
+    func testHermesKeepsARealDraftAndNeverAcceptsALostOne() async {
+        // A real draft that stays in the field streams after it normally.
+        let draft = LiveTargetStub("Draft: ", .init(location: 7, length: 0))
+        draft.bundleIdentifier = "com.nousresearch.hermes"
+        let live = LiveTextInsertion(log: { _ in }, capture: { draft }, wait: {})
+        live.begin()
+        _ = await live.update("Hello")
+        let kept = await live.finish("Hello world")
+        XCTAssertEqual(kept, .inserted)
+        XCTAssertEqual(draft.value.text, "Draft: Hello world")
+
+        // Multi-line or long text is a draft, not a prompt; a partial first edit
+        // or a cursor inside the text is never reconciled either.
+        let cases: [(String, NSRange, LiveTextSnapshot)] = [
+            ("First line\nsecond", .init(location: 17, length: 0), .init(text: "Hello", selection: .init(location: 5, length: 0))),
+            (String(repeating: "a", count: 65), .init(location: 65, length: 0), .init(text: "Hello", selection: .init(location: 5, length: 0))),
+            ("Keep it going", .init(location: 4, length: 0), .init(text: "Hello", selection: .init(location: 5, length: 0))),
+            ("Keep it going", .init(location: 13, length: 0), .init(text: "Hell", selection: .init(location: 4, length: 0))),
+            ("What's next?\n", .init(location: 6, length: 0), .init(text: "Hello", selection: .init(location: 5, length: 0))),
+            ("What's next?\n\n", .init(location: 13, length: 0), .init(text: "Hello", selection: .init(location: 5, length: 0)))
+        ]
+        for (initial, selection, edit) in cases {
+            let target = LiveTargetStub(initial, selection)
+            target.bundleIdentifier = "com.nousresearch.hermes"
+            target.nextEditResult = edit
+            let live = LiveTextInsertion(log: { _ in }, capture: { target }, wait: {})
+            live.begin()
+            let result = await live.update("Hello")
+            XCTAssertEqual(result, .paused, initial)
+            _ = await live.finish("Hello world")
+            XCTAssertEqual(target.edits.count, 1, "Never replay after an unverified edit")
+        }
+        for text in ["", " ", "\n\n", "Two\nlines", String(repeating: "x", count: 65)] {
+            XCTAssertFalse(LiveTextApplicationCompatibility.canReconcileInitialPlaceholder(text, bundleIdentifier: "com.nousresearch.hermes"))
+        }
+        XCTAssertFalse(LiveTextApplicationCompatibility.canReconcileInitialPlaceholder("Ask anything", bundleIdentifier: "other.editor"))
+    }
+
+    func testOpenCodeDecorationWithTrailingCursorReconciles() async {
+        let target = LiveTargetStub("\u{200B}", .init(location: 1, length: 0))
+        target.bundleIdentifier = "ai.opencode.desktop"
+        target.nextEditResult = .init(text: "Hello", selection: .init(location: 5, length: 0))
+        let live = LiveTextInsertion(log: { _ in }, capture: { target }, wait: {})
+        live.begin()
+        for text in ["Hello", "Hello world", "Hello there"] {
+            let result = await live.update(text)
+            XCTAssertEqual(result, .inserted)
+            XCTAssertEqual(target.value.text, text)
+        }
     }
 
     func testOpenCodeReconcilesOnlyItsExactEmptyDecoration() {

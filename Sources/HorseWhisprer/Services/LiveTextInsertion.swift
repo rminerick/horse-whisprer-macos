@@ -133,10 +133,28 @@ enum LiveTextApplicationCompatibility {
         // These rich-text composers expose one empty paragraph as a newline.
         // Only reconcile that exact initial value after verifying the full edit;
         // real drafts, spaces, and multiple blank lines must still match.
-        case "com.t3tools.t3code", "com.anthropic.claudefordesktop", "com.apple.Safari":
+        case "com.t3tools.t3code", "com.anthropic.claudefordesktop", "com.apple.Safari",
+             "com.google.antigravity", "com.google.antigravity-ide":
             return text == "\n"
+        // Hermes paints a rotating, localized prompt ("Describe what you need")
+        // into its empty contenteditable composer, and Chromium reports it as
+        // the field's text with the cursor after it. It vanishes on the first
+        // keystroke. Accept only a short single line; the first edit must still
+        // leave exactly the dictated text behind before it is reconciled.
+        case "com.nousresearch.hermes":
+            // With no rotating prompt, Hermes can expose just the empty
+            // paragraph instead. It disappears on the first keystroke too.
+            return text == "\n" || isShortSingleLineDecoration(text)
         default: return false
         }
+    }
+
+    /// Chromium may append the composer's trailing line break ("What's next?\n").
+    static func isShortSingleLineDecoration(_ text: String) -> Bool {
+        let line = text.hasSuffix("\n") ? String(text.dropLast()) : text
+        return !line.isEmpty && line.utf16.count <= 64
+            && !line.contains(where: \.isNewline)
+            && !line.allSatisfy(\.isWhitespace)
     }
 
     @MainActor
@@ -381,13 +399,21 @@ final class LiveTextInsertion: LiveDictationInserting {
         // Reconcile only this initial, non-destructive insertion after normal
         // verification has expired. Never select/delete the apparent initial text,
         // replay input, or accept a partial match or a change during later updates.
+        // The cursor may sit before or after the decoration (Hermes reports it
+        // after, and before a trailing line break), but never inside its text
+        // and never with text selected.
+        let initialLength = expected.text.utf16.count
+        let initialCursorAtEdge = expected.selection.length == 0
+            && (expected.selection.location == 0 || expected.selection.location == initialLength
+                || (expected.text.hasSuffix("\n") && expected.selection.location == initialLength - 1))
         if isFirstEdit, target.canReconcileInitialPlaceholder(expected.text), transcript.isEmpty, !expected.text.isEmpty,
-           expected.selection == NSRange(location: 0, length: 0),
-           dictatedRange == NSRange(location: 0, length: 0), !newTranscript.isEmpty,
+           initialCursorAtEdge, dictatedRange == expected.selection, !newTranscript.isEmpty,
            let observed,
            observed == LiveTextSnapshot(text: newTranscript,
                                         selection: NSRange(location: newTranscript.utf16.count, length: 0)) {
             log("reconciledInitialPlaceholder initialUTF16=\(expected.text.utf16.count)")
+            // The decoration is gone, so the dictated range now starts the field.
+            dictatedRange = NSRange(location: 0, length: 0)
             return confirm(observed, transcript: editableTranscript, source: newTranscript, frozenCount: nextFrozenCount)
         }
         return pause(mismatchReason(expected: next, actual: observed, target: target, verifying: true),

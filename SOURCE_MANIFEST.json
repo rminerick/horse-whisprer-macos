@@ -29,7 +29,7 @@
   },
   {
     "path": "Config/AppVersion.xcconfig",
-    "sha256": "de994a58d7ff0ba49e7cd168c93579c07087558a3159573aa31e5ec33251cc39"
+    "sha256": "878bc5bde84950a7467ea8d334c1168c809a726dc080e6a2dae14fb68470c243"
   },
   {
     "path": "Config/Common.xcconfig",
@@ -249,7 +249,7 @@
   },
   {
     "path": "Sources/HorseWhisprer/Services/LiveTextInsertion.swift",
-    "sha256": "385ec96ef3ed80edab587cd7d48dbfb028fcc22849e00621b0d3f3d508120ed7"
+    "sha256": "b357cd1e59c5c80830e65902c71f4da5b811fdba41ce6f1a422f94b4e1764834"
   },
   {
     "path": "Sources/HorseWhisprer/Services/ModelCatalogService.swift",
@@ -453,7 +453,7 @@
   },
   {
     "path": "Tests/HorseWhisprerTests/LiveTextInsertionTests.swift",
-    "sha256": "0ad42ff8337478b0ed641e9831a366edd81f33437122dbc6b98b08f66a0b9ce5"
+    "sha256": "6230b136698814b4c303fa00e69afe498ba3ddd793129cad25ab50796b80d8a5"
   },
   {
     "path": "Tests/HorseWhisprerTests/ModelCatalogTests.swift",

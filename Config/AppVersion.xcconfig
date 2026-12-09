@@ -1,4 +1,4 @@
 // Horse Whisprer release versioning.
 // Update these values before cutting a new production release.
-CURRENT_PROJECT_VERSION = 91
-MARKETING_VERSION = 1.5
+CURRENT_PROJECT_VERSION = 95
+MARKETING_VERSION = 1.5.1
